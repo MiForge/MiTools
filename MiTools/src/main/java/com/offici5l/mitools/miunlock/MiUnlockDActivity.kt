@@ -41,7 +41,6 @@ class MiUnlockDActivity : AppCompatActivity() {
     private lateinit var userId: String
     private lateinit var noticeTextView: TextView
     private lateinit var continueButton: Button
-    private var nonce: String? = null
     private var product: String? = null
     private var deviceToken: String? = null
     private lateinit var pcId: String
@@ -97,13 +96,11 @@ class MiUnlockDActivity : AppCompatActivity() {
             addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
         }
-
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(usbReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
         } else {
             registerReceiver(usbReceiver, filter)
         }
-
         if (!isProcessing) {
             checkAlreadyConnectedDevice()
         }
@@ -130,9 +127,9 @@ class MiUnlockDActivity : AppCompatActivity() {
 
     private fun isFastbootDevice(device: UsbDevice): Boolean {
         return device.vendorId == 0x18D1 ||
-               device.vendorId == 0x2717 ||
-               device.vendorId == 0x0BB4 ||
-               device.vendorId == 0x0E8D
+                device.vendorId == 0x2717 ||
+                device.vendorId == 0x0BB4 ||
+                device.vendorId == 0x0E8D
     }
 
     private fun startDeviceDetection() {
@@ -152,7 +149,6 @@ class MiUnlockDActivity : AppCompatActivity() {
             }
 
             noticeTextView.text = "\nPhone connected\nproduct: ${product}"
-
             delay(2000)
 
             if (deviceToken.isNullOrEmpty()) {
@@ -162,39 +158,41 @@ class MiUnlockDActivity : AppCompatActivity() {
             }
 
             noticeTextView.text = "\ndeviceToken: ${deviceToken}"
-
             delay(2000)
 
             processUnlockSteps()
         }
     }
 
+    private suspend fun newNonce(): String? {
+        val r = (1..16).map { "abcdefghijklmnopqrstuvwxyz".random() }.joinToString("")
+        val params = mapOf("r" to r, "sid" to "miui_unlocktool_client")
+        val res = withContext(Dispatchers.IO) {
+            send(host, "/api/v2/nonce", listOf("r", "sid"), params, ssecurity, serviceToken)
+        }
+        return res.optString("nonce").ifEmpty { null }
+    }
+
     private fun processUnlockSteps() {
-        val randomString = (1..16).map { "abcdefghijklmnopqrstuvwxyz".random() }.joinToString("")
-        val nrParams = mapOf("r" to randomString, "sid" to "miui_unlocktool_client")
-
         CoroutineScope(Dispatchers.Main).launch {
-            val nr = withContext(Dispatchers.IO) {
-                send(host, "/api/v2/nonce", listOf("r", "sid"), nrParams, ssecurity, serviceToken)
-            }
-
-            nonce = nr.optString("nonce")
-            if (nonce.isNullOrEmpty()) {
-                noticeTextView.text = "Failed to retrieve nonce: $nr"
+            val n = newNonce() ?: run {
+                noticeTextView.text = "Failed to retrieve nonce"
                 return@launch
             }
 
             val crParams = mapOf(
                 "data" to JSONObject().put("product", product).toString(),
-                "nonce" to nonce!!,
+                "nonce" to n,
                 "sid" to "miui_unlocktool_client"
             )
+
             val cr = withContext(Dispatchers.IO) {
                 send(host, "/api/v2/unlock/device/clear", listOf("data", "nonce", "sid"), crParams, ssecurity, serviceToken)
             }
 
             val notice = cr.optString("notice", "No notice available")
             val cleanOrNot = cr.optInt("cleanOrNot", -1)
+
             noticeTextView.text = buildString {
                 append(notice)
                 append("\n")
@@ -206,7 +204,6 @@ class MiUnlockDActivity : AppCompatActivity() {
             }
 
             continueButton.visibility = View.VISIBLE
-
             continueButton.setOnClickListener {
                 continueButton.visibility = View.GONE
                 performUnlock()
@@ -215,29 +212,34 @@ class MiUnlockDActivity : AppCompatActivity() {
     }
 
     private fun performUnlock() {
-        val arParams = mapOf(
-            "appId" to "1",
-            "data" to JSONObject().apply {
-                put("clientId", "2")
-                put("clientVersion", "7.6.727.43")
-                put("deviceInfo", JSONObject().apply {
-                    put("boardVersion", "")
-                    put("deviceName", "")
-                    put("product", product)
-                    put("socId", "")
-                })
-                put("deviceToken", deviceToken)
-                put("language", "en")
-                put("operate", "unlock")
-                put("pcId", pcId)
-                put("region", "")
-                put("uid", userId)
-            }.toString(),
-            "nonce" to nonce!!,
-            "sid" to "miui_unlocktool_client"
-        )
-
         CoroutineScope(Dispatchers.Main).launch {
+            val n = newNonce() ?: run {
+                noticeTextView.text = "Failed to retrieve nonce"
+                return@launch
+            }
+
+            val arParams = mapOf(
+                "appId" to "1",
+                "data" to JSONObject().apply {
+                    put("clientId", "2")
+                    put("clientVersion", "7.6.727.43")
+                    put("deviceInfo", JSONObject().apply {
+                        put("boardVersion", "")
+                        put("deviceName", "")
+                        put("product", product)
+                        put("socId", "")
+                    })
+                    put("deviceToken", deviceToken)
+                    put("language", "en")
+                    put("operate", "unlock")
+                    put("pcId", pcId)
+                    put("region", "")
+                    put("uid", userId)
+                }.toString(),
+                "nonce" to n,
+                "sid" to "miui_unlocktool_client"
+            )
+
             val ar = withContext(Dispatchers.IO) {
                 send(host, "/api/v3/ahaUnlock", listOf("appId", "data", "nonce", "sid"), arParams, ssecurity, serviceToken)
             }
@@ -294,7 +296,6 @@ class MiUnlockDActivity : AppCompatActivity() {
                 val dataJson = params["data"]!!
                 params["data"] = Base64.encodeToString(dataJson.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
             }
-
             if (!params.containsKey("sid")) {
                 params["sid"] = "miui_unlocktool_client"
             }
@@ -312,6 +313,7 @@ class MiUnlockDActivity : AppCompatActivity() {
             mac.init(SecretKeySpec(hmacKey, "HmacSHA1"))
             val hmacDigest = mac.doFinal(signStr.toByteArray(Charsets.UTF_8))
             val hexHmac = ByteString.of(*hmacDigest).hex()
+
             cipher.init(Cipher.ENCRYPT_MODE, secretKey, ivSpec)
             val currentSign = Base64.encodeToString(cipher.doFinal(hexHmac.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
 
@@ -347,6 +349,7 @@ class MiUnlockDActivity : AppCompatActivity() {
             val decrypted = cipher.doFinal(Base64.decode(responseBody, Base64.DEFAULT))
             val decryptedString = String(decrypted, Charsets.UTF_8)
             val jsonString = String(Base64.decode(decryptedString, Base64.DEFAULT), Charsets.UTF_8)
+
             JSONObject(jsonString)
         } catch (e: Exception) {
             JSONObject().put("error", "Request failed: ${e.javaClass.simpleName} - ${e.message}")
