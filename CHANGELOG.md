@@ -1,5 +1,8 @@
 # Changelog
 
+## 3.0.1
+- Minor fixes (error code 10005 Invalid nonce)
+
 ## 3.0.0
 - Add **Mi Flash**
 
